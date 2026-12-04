@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AliExpress Unshittified
 // @namespace    local.aliexpress-helper
-// @version      0.8.0
+// @version      0.8.1
 // @description  The AliExpress website, fixed: search sorted by price + shipping + import charges, the same product from other sellers, and AliExpress's exact checkout price on product page, list and cart.
 // @license      MIT
 // @match        https://*.aliexpress.com/*
@@ -28,7 +28,7 @@
   if (W.__AEH_LOADED__) return;
   W.__AEH_LOADED__ = true;
 
-  const VERSION = '0.8.0';
+  const VERSION = '0.8.1';
   const EU = new Set('AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE'.split(' '));
   const PRODUCT_TTL = 6 * 3600e3;
   const CACHE_MAX = 400;
@@ -829,10 +829,18 @@
     if (gen === S.gen) driveSearch(settings.autoDetails, true);
   }
 
-  /** Details for the search tab: by default only as many as can still change which listing is cheapest. */
+  /**
+   * Details for the search tab: by default only as many as can still change which listing is cheapest. When the search
+   * is split (searchTopic), the matches first; the other listings only on "Check 10 more", once the matches are done.
+   */
   function driveSearch(cap, prune) {
     queue.clear('search');
-    return driveDetails(st.search, 'search', () => searchRows().rows, cap, prune);
+    const pick = () => {
+      const { rows } = searchRows();
+      const main = rows.filter((r) => !r.off);
+      return main.length === rows.length || prune || nextTarget(main, false) ? main : rows;
+    };
+    return driveDetails(st.search, 'search', pick, cap, prune);
   }
   let redriveTimer;
   function redriveSearchSoon() {
@@ -1167,6 +1175,9 @@
   .toolbar .sum b { color: var(--ink); }
   .toolbar .seg { margin-left: auto; flex: 0 0 auto; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(214px, 1fr)); gap: 16px; }
+  .offhead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; margin: 30px 0 14px; padding-top: 18px; border-top: 1px solid var(--line-strong); }
+  .offhead h3 { margin: 0; font-size: 16px; }
+  .offhead .muted { flex: 1 1 320px; font-size: 12.5px; }
   .card { background: var(--card); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; transition: box-shadow .15s, transform .15s; }
   .card:hover { box-shadow: 0 8px 28px var(--shadow); transform: translateY(-1px); }
   .ph { position: relative; display: block; aspect-ratio: 1; background: var(--img); }
@@ -1622,7 +1633,7 @@
     if (q) q.value = r.name === 'search' ? r.q || '' : q.value;
     if (r.name === 'search') {
       if (r.q && (r.q !== S.query || (!S.items.length && !S.loading))) {
-        if (r.q !== S.query) { S.filters = r.filters || {}; S.cat = ''; }
+        if (r.q !== S.query) { S.filters = r.filters || {}; S.cat = ''; S.offtopic = false; }
         S.query = r.q;
         rememberQuery(r.q);
         runSearch();
@@ -1806,12 +1817,43 @@
   }
 
   // ---------------------------------------------------------------- search
+  /**
+   * AliExpress pads a search with few real matches with other listings, unmarked and after its matches ("pinecil 2",
+   * 12-04: 4 Pinecils, then connectors and switches – sorted by total those came first). A search word that only some
+   * titles contain, as a block at the top of AliExpress's own order, marks the matches: they come first, the rest in a
+   * section below ("wago 221": the rest are partly no-name lever connectors, so they stay visible). Words found all over
+   * the list ("usb", "lötkolben"), or not at all (an English word among German titles), don't count.
+   */
+  const normText = (s) => String(s || '').toLowerCase().replace(/ß/g, 'ss').normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ');
+  function searchTopic(S) {
+    const key = S.query + '|' + S.items.length;
+    if (S.topic && S.topic.key === key) return S.topic;
+    const titles = S.items.map((it) => ' ' + normText(it.title) + ' ');
+    const N = titles.length;
+    const words = [];
+    for (const w of new Set(normText(S.query).trim().split(' '))) {
+      if (w.length < 3 || /^\d+$/.test(w)) continue;
+      const hits = [];
+      titles.forEach((t, i) => { if (t.includes(w)) hits.push(i); });
+      const n = hits.length;
+      // AliExpress's first results, with room for ads in between; the matches must be a block there with a long tail after
+      const head = n + Math.ceil(n / 2) + 2;
+      if (n < 2 || head > N * 0.6) continue;
+      if (hits.filter((i) => i < head).length >= n * 0.75) words.push(w);
+    }
+    const on = new Set(S.items.filter((it, i) => words.every((w) => titles[i].includes(w))).map((it) => it.id));
+    S.topic = { key, words, on };
+    return S.topic;
+  }
   function searchRows() {
     const S = st.search;
     const hidden = { ads: 0, filtered: 0 };
+    const T = searchTopic(S);
+    const split = !S.offtopic && T.words.length > 0; // matches first, the rest in their own section
     const rows = S.items.map((it) => rowFor(it, S.variant, S.basis)).filter((r) => {
       const it = r.it;
       const cat = (r.P && r.P.cat) || it.cat;
+      r.off = split && !T.on.has(it.id);
       if (settings.hideAds && it.ad) { hidden.ads++; return false; }
       if (S.cat && cat !== S.cat) { hidden.filtered++; return false; }
       if (S.choice && !((r.P && r.P.ship && r.P.ship.choice) || it.choice)) { hidden.filtered++; return false; }
@@ -1884,6 +1926,8 @@
       <section>
         <div class="toolbar"><button class="btn sm fbtn" data-act="filters">Filters</button><div class="sum"></div>${segHtml('sort', S.sort, [['total', 'Total'], ['price', 'Price'], ['cat', 'Category'], ['sold', 'Orders'], ['rating', 'Rating'], ['orig', 'Relevance']])}</div>
         <div class="grid"></div>
+        <div class="offhead" hidden></div>
+        <div class="grid more"></div>
         <div class="foot"></div>
       </section>
     </div></div>`;
@@ -1895,11 +1939,15 @@
     const S = st.search;
     const sum = viewEl.querySelector('.toolbar .sum');
     const grid = viewEl.querySelector('.grid');
+    const grid2 = viewEl.querySelector('.grid.more');
+    const offhead = viewEl.querySelector('.offhead');
     const foot = viewEl.querySelector('.foot');
     if (!sum || !grid) return;
     if (S.error || !S.items.length) {
       grid.innerHTML = '';
       grid._map = null;
+      if (grid2) { grid2.innerHTML = ''; grid2._map = null; }
+      if (offhead) offhead.hidden = true;
       sum.innerHTML = '';
       foot.innerHTML = `<div class="empty">${S.error ? esc(S.error) : S.loading ? '<span class="spin"></span>&nbsp; Searching…' : S.query ? 'Nothing found.' : 'Type what you need above.'}</div>`;
       renderCats();
@@ -1907,11 +1955,25 @@
     }
     const { rows, hidden } = searchRows();
     searchCatCounts();
-    sortRows(rows, S.sort);
-    reconcile(grid, rows, (r) => r.it.id, cardShell, cardParts);
+    // the matches, sorted; then the listings AliExpress added that don't mention the search word (searchTopic)
+    const main = sortRows(rows.filter((r) => !r.off), S.sort);
+    const rest = sortRows(rows.filter((r) => r.off), S.sort);
+    reconcile(grid, main, (r) => r.it.id, cardShell, cardParts);
+    if (grid2) reconcile(grid2, rest, (r) => r.it.id, cardShell, cardParts);
     const checked = rows.filter((r) => !r.prelim).length;
+    const T = searchTopic(S);
+    const words = T.words.map((w) => `“${esc(w)}”`).join(' + ');
+    if (offhead) {
+      const html = rest.length ? `<h3>${rest.length} more that don’t mention ${words}</h3>
+        <span class="muted">AliExpress adds these when it has few listings that match. Many are unrelated, some are the same kind of product under another name.</span>
+        <button class="btn ghost sm" data-act="offtopic" title="One list for everything, in the order you chose">Mix them in</button>` : '';
+      if (offhead._html !== html) { offhead.innerHTML = html; offhead._html = html; }
+      offhead.hidden = !rest.length;
+    }
+    const off = rest.length ? `<span>· ${main.length} with ${words} first</span>`
+      : S.offtopic && T.words.length ? `<button class="btn ghost sm" data-act="offtopic" title="Listings that mention ${words} first, the others below">${words} first</button>` : '';
     sum.innerHTML = `<span><b>${rows.length}</b> shown · ${S.total.toLocaleString()} found for “${esc(S.query)}”</span>
-      ${hidden.ads ? `<span>· ${hidden.ads} ads hidden</span>` : ''}${hidden.filtered ? `<span>· ${hidden.filtered} filtered out</span>` : ''}
+      ${off}${hidden.ads ? `<span>· ${hidden.ads} ads hidden</span>` : ''}${hidden.filtered ? `<span>· ${hidden.filtered} filtered out</span>` : ''}
       <span>· ${S.driving ? '<span class="spin"></span> checking prices' : `${checked} prices checked`}</span>
       <button class="btn ghost sm" data-act="more-details" title="Load real shipping and variant prices for the next listings">Check 10 more</button>`;
     foot.innerHTML = `<div class="loadmore">${S.loading ? '<span class="spin"></span>' : S.items.length < S.total ? '<button class="btn" data-act="more-results">More results</button>' : ''}</div>
@@ -2952,6 +3014,7 @@
       case 'cat-name': nameCat(d.cat); break;
       case 'filters': { const lay = viewEl.querySelector('.layout'); if (lay) lay.classList.toggle('fopen'); break; }
       case 'more-details': driveSearch(10, false); break;
+      case 'offtopic': st.search.offtopic = !st.search.offtopic; scheduleRender(); redriveSearchSoon(); break;
       case 'more-results': loadMoreResults(); break;
       case 'details': perr.delete(d.id); getProduct(d.id, 'manual').catch(() => {}).finally(scheduleRender); scheduleRender(); break;
       case 'add': addFromCard(d.id, d.sku, d.ctx); break;
