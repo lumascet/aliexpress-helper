@@ -1,0 +1,12 @@
+# packed extensions and their signing keys
+*.crx
+*.pem
+*.zip
+# local notes, logs, editor and OS files
+*.log
+.env
+node_modules/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "AliExpress Unshittified",
+  "version": "0.8.0",
+  "description": "The AliExpress website, fixed: search sorted by price + shipping + import charges, the same product from other sellers, and AliExpress's exact checkout price on product page, list and cart. You place orders on AliExpress.",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.aliexpress.com/*"
+      ],
+      "js": [
+        "aliexpress-helper.user.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
+}
